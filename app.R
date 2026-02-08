@@ -3,13 +3,19 @@
 
 library(shiny)
 library(tidyverse)
+library(googlesheets4)
 
 # ============================================================================
 # CONFIGURATION
 # ============================================================================
 
 DATA_DIR <- "data"
-OUTPUT_FILE <- file.path(DATA_DIR, "user-tagged-texts.csv")
+
+# Google Sheet for storing tags (replace with your sheet ID)
+SHEET_ID <- "1rGukmm7N21xiVogtfzDEcu_I1DxwS_efMlSArNeE-V8"
+
+# Authenticate with cached OAuth token
+gs4_auth(cache = ".secrets", email = TRUE)
 
 # Genre taxonomy
 GENRES <- c(
@@ -80,23 +86,23 @@ load_untagged_texts <- function() {
 }
 
 load_existing_tags <- function() {
-  if (file.exists(OUTPUT_FILE)) {
-    read_csv(OUTPUT_FILE, show_col_types = FALSE)
-  } else {
+  tryCatch({
+    df <- read_sheet(SHEET_ID, col_types = "c")
+    if (nrow(df) == 0) stop("empty")
+    df
+  }, error = function(e) {
     tibble(cluster = character(),
            primary_genre = character(), primary_confidence = character(),
            secondary_genre = character(), secondary_confidence = character(),
            genre_suggestion = character(),
            tagger = character(), timestamp = character(),
            notes = character())
-  }
+  })
 }
 
 save_tag <- function(cluster, primary_genre, primary_confidence,
                      secondary_genre, secondary_confidence,
                      genre_suggestion, tagger, notes) {
-  existing <- load_existing_tags()
-
   new_row <- tibble(
     cluster = as.character(cluster),
     primary_genre = primary_genre,
@@ -109,10 +115,7 @@ save_tag <- function(cluster, primary_genre, primary_confidence,
     notes = notes
   )
 
-  updated <- bind_rows(existing, new_row)
-  write_csv(updated, OUTPUT_FILE)
-
-  return(nrow(updated))
+  sheet_append(SHEET_ID, new_row)
 }
 
 # ============================================================================
@@ -284,7 +287,7 @@ ui <- fluidPage(
         ),
         column(4,
                wellPanel(
-                 h5("Remaining Untagged"),
+                 h5("Your Remaining"),
                  h3(textOutput("remaining_count"))
                )
         )
@@ -314,20 +317,25 @@ server <- function(input, output, session) {
     texts = NULL,
     current_index = 1,
     session_count = 0,
-    tagged_clusters = character()
+    all_tags = tibble(cluster = character(), tagger = character())
   )
 
   # Initialize
   observe({
     rv$texts <- load_untagged_texts()
     existing <- load_existing_tags()
-    rv$tagged_clusters <- existing$cluster
+    rv$all_tags <- existing %>% select(cluster, tagger)
 
-    # Start at a random untagged text
-    untagged_indices <- which(!(rv$texts$cluster %in% rv$tagged_clusters))
-    if (length(untagged_indices) > 0) {
-      rv$current_index <- sample(untagged_indices, 1)
-    }
+    # Start at a random text
+    rv$current_index <- sample(nrow(rv$texts), 1)
+  })
+
+  # Clusters tagged by the current tagger
+  my_tagged_clusters <- reactive({
+    req(input$tagger_name != "")
+    rv$all_tags %>%
+      filter(tagger == input$tagger_name) %>%
+      pull(cluster)
   })
 
   # Current text
@@ -359,8 +367,8 @@ server <- function(input, output, session) {
   output$progress_text <- renderText({
     req(rv$texts)
     total <- nrow(rv$texts)
-    tagged <- length(rv$tagged_clusters)
-    sprintf("Progress: %d / %d texts tagged (%.1f%%)", tagged, total, 100 * tagged / total)
+    my_tagged <- length(my_tagged_clusters())
+    sprintf("Your progress: %d / %d texts tagged (%.1f%%)", my_tagged, total, 100 * my_tagged / total)
   })
 
   output$primary_genre_desc <- renderText({
@@ -378,12 +386,12 @@ server <- function(input, output, session) {
   })
 
   output$total_count <- renderText({
-    as.character(length(rv$tagged_clusters))
+    as.character(nrow(rv$all_tags))
   })
 
   output$remaining_count <- renderText({
     req(rv$texts)
-    as.character(nrow(rv$texts) - length(rv$tagged_clusters))
+    as.character(nrow(rv$texts) - length(my_tagged_clusters()))
   })
 
   output$genre_guide <- renderTable({
@@ -393,9 +401,9 @@ server <- function(input, output, session) {
     )
   })
 
-  # Move to next untagged text
+  # Move to next untagged text (for this tagger)
   next_text <- function() {
-    untagged_indices <- which(!(rv$texts$cluster %in% rv$tagged_clusters))
+    untagged_indices <- which(!(rv$texts$cluster %in% my_tagged_clusters()))
     if (length(untagged_indices) > 0) {
       rv$current_index <- sample(untagged_indices, 1)
     } else {
@@ -460,7 +468,9 @@ server <- function(input, output, session) {
     )
 
     # Update state
-    rv$tagged_clusters <- c(rv$tagged_clusters, as.character(cluster))
+    rv$all_tags <- bind_rows(rv$all_tags,
+                             tibble(cluster = as.character(cluster),
+                                    tagger = input$tagger_name))
     rv$session_count <- rv$session_count + 1
 
     msg <- sprintf("Saved! Primary: '%s'", input$primary_genre)
