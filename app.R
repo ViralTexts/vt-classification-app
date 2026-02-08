@@ -8,8 +8,7 @@ library(tidyverse)
 # CONFIGURATION
 # ============================================================================
 
-BASE_DIR <- "/Users/rcc/Documents/Research/InProgress/LLM-Classification"
-DATA_DIR <- file.path(BASE_DIR, "data")
+DATA_DIR <- "data"
 OUTPUT_FILE <- file.path(DATA_DIR, "user-tagged-texts.csv")
 
 # Genre taxonomy
